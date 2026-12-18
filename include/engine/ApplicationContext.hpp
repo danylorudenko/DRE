@@ -56,7 +56,8 @@ struct DDGIDebugState
         Color     = 0,
         Normal    = 1,
         UV        = 2,
-        Distance  = 3
+        Distance  = 3,
+        UpdateStatus = 4
     };
 
     bool m_DrawProbes = false;

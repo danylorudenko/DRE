@@ -13,13 +13,12 @@ void primeProbesCS(uint3 DTid : SV_DispatchThreadID)
     {
         uint probeIndex = GetProbeIndex(ddgiCB.probeGridDimentions, DTid);
 
+        uint seed = probeIndex;
         DDGIProbeData probeData;
         probeData.position = probesCoordinateStart + ddgiCB.probesWorldDistance.xyz * float3(DTid);
-        probeData.framesSinceUpdate = SLANG_U16_MAX;
-        probeData.isActive = true;
-        uint weightSeed = probeIndex; // PcgHash advances its argument, so don't pass probeIndex itself
-        probeData.updateWeight = PcgHash(weightSeed) * (1.0 / float(0xFFFFFFFFu)); // start from updating just random probes
-        probeData.irradianceMean = 0.0;
+        probeData.priority = PcgHash(seed) * (1.0f / float(0xFFFFFFFFu));
+        probeData.shDifferenceEMA = 0.0f;
+        probeData.luminanceSH = float4(0.0, 0.0, 0.0, 0.0);
 
         ddgiProbeData[probeIndex] = EncodeProbeData(probeData);
     }
@@ -29,17 +28,16 @@ void primeProbesCS(uint3 DTid : SV_DispatchThreadID)
 [numthreads(4, 4, 4)]
 void probeUpdateCS(uint3 DTid : SV_DispatchThreadID)
 {
+    const float basePriority = 1.0f;
+    const float variancePriority = 0.5f;
+
     if (all(DTid < ddgiCB.probeGridDimentions))
     {
-        //uint probeIndex = GetProbeIndex(ddgiCB.probeGridDimentions, DTid);
+        uint probeIndex = GetProbeIndex(ddgiCB.probeGridDimentions, DTid);
 
-        //DDGIProbeData probeData = DecodeProbeData(ddgiProbeData[probeIndex]);
-        //if (probeData.isActive)
-        {
-            //probeData.irradianceMean
-        }
+        DDGIProbeData probeData = DecodeProbeData(ddgiProbeData[probeIndex]);
+        probeData.priority += basePriority + max(probeData.shDifferenceEMA - 2.0f, 0.0f) * variancePriority;
 
-
-        //ddgiProbeData[probeIndex] = EncodeProbeData(probeData);
+        ddgiProbeData[probeIndex] = EncodeProbeData(probeData);
     }
 }

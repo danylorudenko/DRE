@@ -133,6 +133,12 @@ float3 Linear2sRGB(float3 x)
     return pow(x, 2.2);
 }
 
+// Rec.709 relative luminance, expects linear RGB
+float RGB2Luminance(float3 linearColor)
+{
+    return dot(linearColor, float3(0.2126, 0.7152, 0.0722));
+}
+
 float ConvertDeviceZToViewZ(float deviceZ)
 {
     float A = GetCameraProjM()[2][2];

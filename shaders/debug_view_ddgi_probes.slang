@@ -5,6 +5,7 @@
 [[vk::binding(0, 3)]] RWStructuredBuffer<DrawIndexedIndirectCommand>    indirectArgBuffer;
 [[vk::binding(1, 3)]] StructuredBuffer<DDGIProbeEncodedData>            probeData;
 [[vk::binding(2, 3)]] ConstantBuffer<DDGIConstantBuffer>                ddgiCB;
+[[vk::binding(3, 3)]] StructuredBuffer<uint>                            sortedProbeIndices;
 
 float4 RemapDisplayValue(float4 value, float lowBound, float highBound)
 {
@@ -35,16 +36,19 @@ struct PSInput
     float3 wpos : WORLDPOSITION;
     float3 norm : NORMAL;
     float2 uv : TEXCOORD0;
-    nointerpolation uint instanceID : TEXCOORD1;
+    nointerpolation uint probeIndex : TEXCOORD1;
+    nointerpolation uint isUpdated : TEXCOORD2;
 };
 
+// instances are drawn in sorted LUT order: instanceID is the sorted slot, first tracedProbeCount slots are updated this frame
 [shader("vertex")]
 PSInput drawVS(DREVertex input, uint instanceID : SV_InstanceID)
 {
     PSInput output;
     output.wpos = input.pos * ddgiCB.probeDebugScale;
 
-    DDGIProbeData probeData = DecodeProbeData(probeData[instanceID]);
+    uint probeIndex = sortedProbeIndices[instanceID];
+    DDGIProbeData probeData = DecodeProbeData(probeData[probeIndex]);
     output.wpos += probeData.position.xyz;
 
     float4 ndc_pos = mul(GetCameraViewProjM(), float4(output.wpos, 1.0));
@@ -54,7 +58,8 @@ PSInput drawVS(DREVertex input, uint instanceID : SV_InstanceID)
 
     output.norm = input.norm;
     output.uv = input.uv;
-    output.instanceID = instanceID;
+    output.probeIndex = probeIndex;
+    output.isUpdated = instanceID < ddgiCB.tracedProbeCount ? 1u : 0u;
 
     return output;
 }
@@ -75,12 +80,12 @@ static const float3 debugColors[8] =
 [shader("pixel")]
 float4 drawPS(PSInput input) : SV_Target0
 {
-    float3 probeColor = debugColors[input.instanceID % 8];
+    float3 probeColor = debugColors[input.probeIndex % 8];
 
     if (ddgiCB.visualizationMode == DDGI_VISUALIZATION_MODE_COLOR)
     {
         float3 radiance = SampleProbeRadiance(
-            input.instanceID,
+            input.probeIndex,
             normalize(input.norm),
             GetGlobalTextureObject(ddgiCB.irradianceAtlasTextureID),
             GetSamplerLinear(),
@@ -100,7 +105,7 @@ float4 drawPS(PSInput input) : SV_Target0
     else if (ddgiCB.visualizationMode == DDGI_VISUALIZETION_MODE_DISTANCE_MEAN)
     {
         float2 moments = SampleProbeVisibility(
-            input.instanceID,
+            input.probeIndex,
             normalize(input.norm),
             GetGlobalTextureObject(ddgiCB.visibilityAtlasTextureID),
             GetSamplerLinear(),
@@ -108,6 +113,10 @@ float4 drawPS(PSInput input) : SV_Target0
             ddgiCB.probeGridDimentions);
 
         return float4(moments.xxx / GetVisibilityDistanceClamp(ddgiCB), 1.0f);
+    }
+    else if (ddgiCB.visualizationMode == DDGI_VISUALIZATION_MODE_UPDATE_STATUS)
+    {
+        return input.isUpdated != 0 ? float4(0.0, 1.0, 0.0, 1.0) : float4(1.0, 0.0, 0.0, 1.0);
     }
     
     return float4(1,1,1, 1.0);

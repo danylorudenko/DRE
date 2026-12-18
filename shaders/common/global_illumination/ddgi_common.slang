@@ -16,6 +16,7 @@
 #define DDGI_VISUALIZATION_MODE_NORMAL 1
 #define DDGI_VISUALIZATION_MODE_UV 2
 #define DDGI_VISUALIZETION_MODE_DISTANCE_MEAN 3
+#define DDGI_VISUALIZATION_MODE_UPDATE_STATUS 4
 
 #define DDGI_RAY_DISTRIBUTION_STABLE 0
 #define DDGI_RAY_DISTRIBUTION_RANDOM 1
@@ -26,22 +27,17 @@
 
 struct DDGIProbeEncodedData
 {
-    float3 position;
-    uint   data0;
-
-    uint   data1;
-    uint   pad0;
-    uint   pad1;
-    uint   pad2;
+    float3  position;
+    uint    data0; // priority and shDifferenceEMA short
+    float4  luminanceSH; // r - first band, gba - second band
 };
 
 struct DDGIProbeData
 {
-    float3 position;
-    uint   framesSinceUpdate;
-    float  updateWeight;
-    float  irradianceMean;
-    bool   isActive;
+    float3  position;
+    float   priority;
+    float   shDifferenceEMA;
+    float4  luminanceSH; // r - first band, gba - second band
 };
 
 struct DDGIConstantBuffer
@@ -113,8 +109,9 @@ DDGIProbeEncodedData EncodeProbeData(DDGIProbeData probeData)
 {
     DDGIProbeEncodedData encoded;
     encoded.position = probeData.position;
-    encoded.data0 = (probeData.framesSinceUpdate & 0x7FFFFFFF) | (probeData.isActive ? 0x80000000 : 0);
-    encoded.data1 = uint(probeData.updateWeight * SLANG_U16_MAX) | clamp(uint(probeData.irradianceMean), 0, SLANG_U16_MAX) << 16;
+    // low 16 bits - priority, high 16 bits - shDifferenceEMA, both half floats
+    encoded.data0 = f32tof16(probeData.priority) | (f32tof16(probeData.shDifferenceEMA) << 16);
+    encoded.luminanceSH = probeData.luminanceSH;
     return encoded;
 }
 
@@ -122,12 +119,9 @@ DDGIProbeData DecodeProbeData(DDGIProbeEncodedData encoded)
 {
     DDGIProbeData probeData;
     probeData.position = encoded.position;
-
-    probeData.framesSinceUpdate = encoded.data0 & 0x7FFFFFFF;
-    probeData.isActive = (encoded.data0 & 0x80000000) != 0;
-    
-    probeData.updateWeight = float(encoded.data1 & 0xFFFF) / float(SLANG_U16_MAX);
-    probeData.irradianceMean = float((encoded.data1 >> 16) & 0xFFFF);
+    probeData.priority = f16tof32(encoded.data0 & 0xFFFF);
+    probeData.shDifferenceEMA = f16tof32(encoded.data0 >> 16);
+    probeData.luminanceSH = encoded.luminanceSH;
     return probeData;
 }
 
@@ -264,7 +258,7 @@ DDGIProbeNeighborhood GetProbeNeighborhood(float3 worldPosition, in DDGIConstant
 // key is inverted so that ascending radix sort puts highest weights first
 uint GetProbeSortingKey(DDGIProbeData probeData)
 {
-    return ~asuint(probeData.updateWeight);
+    return (~f32tof16(probeData.priority)) & 0xFFFF; // masking required because we don't want to consider inversed significant bits
 }
 
 // used for mirroring border pixels of the probe

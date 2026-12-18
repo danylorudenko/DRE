@@ -10,7 +10,13 @@
 [[vk::binding(2, 3)]] RWStructuredBuffer<DDGIProbeEncodedData>  ddgiProbeData;
 [[vk::binding(3, 3)]] StructuredBuffer<uint>                    sortedProbeIndices;
 
-void AddTracedSample(inout uint rayCounter, uint probeIndex, in DDGIProbeData probeData, float3 rayDir, float rayT, float3 hitPosition, S_INSTANCE* hitInstance, float2 hitGeometryUV, float3x3 TBN)
+struct ProbeTraceMetaData
+{
+    float4 luminanceSHAccum;
+    float m2;
+};
+
+void AddTracedSample(inout uint rayCounter, uint probeIndex, in DDGIProbeData probeData, inout ProbeTraceMetaData metaData, float3 rayDir, float rayT, float3 hitPosition, S_INSTANCE* hitInstance, float2 hitGeometryUV, float3x3 TBN)
 {
     S_MATERIAL *material = GetMaterial(hitInstance);
 
@@ -34,6 +40,11 @@ void AddTracedSample(inout uint rayCounter, uint probeIndex, in DDGIProbeData pr
     sample.radiance = sampleDirectRadiance.finalRadiance + sampleIndirect.finalRadiance;
     sample.distance = rayT;
     sample.direction = rayDir;
+
+    float luminance = RGB2Luminance(sample.radiance);
+    float3 shL1 = luminance * rayDir;
+    metaData.luminanceSHAccum += float4(luminance, shL1);
+    metaData.m2 += luminance * luminance;
 
     uint3 probeIndex3D = GetProbe3DIndex(ddgiCB.probeGridDimentions, probeIndex);
     if (ddgiCB.debugDrawRays != 0 && all(probeIndex3D == ddgiCB.debugProbeFocus))
@@ -68,7 +79,7 @@ void AddSkySample(inout uint rayCounter, uint probeIndex, float3 rayDir, float r
     ddgiSampleBuffer[probeIndex].samples[sampleIndex] = sample;
 }
 
-void TraceProbeRay(inout uint rayCounter, inout bool hitValidSurface, in DDGIProbeData probeData, uint probeIndex, float3 rayOrigin, float3 rayDir)
+void TraceProbeRay(inout uint rayCounter, inout bool hitValidSurface, in DDGIProbeData probeData, inout ProbeTraceMetaData metaData, uint probeIndex, float3 rayOrigin, float3 rayDir)
 {
     float2 probeLocalUV = OctahedronEncode(rayDir);
     uint3 probeIndex3D = GetProbe3DIndex(ddgiCB.probeGridDimentions, probeIndex);
@@ -129,7 +140,7 @@ void TraceProbeRay(inout uint rayCounter, inout bool hitValidSurface, in DDGIPro
                 normalize(mul(model_mat, float4(N, 0.0)).xyz)
             );
 
-            AddTracedSample(rayCounter, probeIndex, probeData, ray.Direction, rayQuery.CommittedRayT(), wPos, instance, hitUV, TBN);
+            AddTracedSample(rayCounter, probeIndex, probeData, metaData, ray.Direction, rayQuery.CommittedRayT(), wPos, instance, hitUV, TBN);
             hitValidSurface = true;
         }
         else
@@ -162,6 +173,11 @@ void mainCS(uint3 DTid : SV_DispatchThreadID)
 
     uint probeIndex = sortedProbeIndices[sortedSlot];
     DDGIProbeData probeData = DecodeProbeData(ddgiProbeData[probeIndex]);
+    probeData.priority = 0.0f; // was just updated
+
+    ProbeTraceMetaData metaData;
+    metaData.luminanceSHAccum = float4(0, 0, 0, 0);
+    metaData.m2 = 0.0f;
 
     uint probeSeed = probeIndex + GetFrameNumber();
     uint rayCounter = 0;
@@ -175,18 +191,31 @@ void mainCS(uint3 DTid : SV_DispatchThreadID)
         float3 rayOrigin = probeData.position.xyz;
         float3 rayDir = PolarToCartesian(alpha, theta);
 
-        TraceProbeRay(rayCounter, hitValidSurface, probeData, probeIndex, rayOrigin, rayDir);
+        TraceProbeRay(rayCounter, hitValidSurface, probeData, metaData, probeIndex, rayOrigin, rayDir);
     }
+
+    // finalize metadata
+    float n = float(rayCounter);
+    metaData.luminanceSHAccum /= n;
+    metaData.m2 /= n;
+
+    float shL0Variance = metaData.m2 - metaData.luminanceSHAccum.x * metaData.luminanceSHAccum.x; // var = m2 - mean^2
+    float shL1Variance = metaData.m2 - dot(metaData.luminanceSHAccum.yzw, metaData.luminanceSHAccum.yzw);
+
+    float rayVariance = shL0Variance + shL1Variance; // how different are the rays from each other
+    float varianceOfAverage = rayVariance / n; // if I redo the trace again with n samples, how different the average would be. (as you add more samples - the averages converge better -> bigger n - less variance of averages)
+
+    float difference = distance(metaData.luminanceSHAccum, probeData.luminanceSH);
+    float relativeDifference = (difference.x * difference.x) / max(varianceOfAverage, 1e-6);
+    relativeDifference = min(relativeDifference, 1000.0f); // because we pack to f16 later
+
+    probeData.luminanceSH = metaData.luminanceSHAccum;
+    probeData.shDifferenceEMA = lerp(probeData.shDifferenceEMA, relativeDifference, 0.25); // soften up the variance
 
     if (hitValidSurface)
     {
-        probeData.isActive = true;
-        probeData.framesSinceUpdate = 0;
-    }
-    else
-    {
-        probeData.isActive = false;
-        probeData.framesSinceUpdate += 1;
+        //probeData.isActive = true;
+        //probeData.framesSinceUpdate = 0;
     }
 
     ddgiProbeData[probeIndex] = EncodeProbeData(probeData);

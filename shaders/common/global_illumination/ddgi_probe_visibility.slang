@@ -10,7 +10,6 @@
 [[vk::binding(5, 3)]] StructuredBuffer<uint>                    sortedProbeIndices;
 
 // dispatched as (sortedSlot, probeTileX, probeTileY) workgroups
-[require(spvRayQueryKHR)]
 [require(spvGroupNonUniformBallot)]
 [shader("compute")]
 [numthreads(8, 8, 1)]

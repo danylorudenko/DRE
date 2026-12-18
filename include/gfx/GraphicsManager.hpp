@@ -95,6 +95,7 @@ struct GraphicsSettings
     float           m_DDGIProbeWorldDistance = 5.0f;
     glm::vec3       m_DDGIProbeWorldOffset   = glm::vec3{ 0.0f, 30.0f, 0.0f };
     float           m_DDGIUpdateRate = 0.02f;
+    float           m_DDGITracedProbeFraction = 0.5f;
     DRE::U32        m_DDGIRayPerProbeCount = 64;
     DRE::U32        m_DDGIRayDistributionMode = DDGI_RAY_DISTRIBUTION_RANDOM;
 

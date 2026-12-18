@@ -46,8 +46,11 @@ DRE::U32 DDGI::GetProbeLUTBufferSize() const
 
 DRE::U32 DDGI::GetTracedProbeCount() const
 {
-    // only the most important half of the probes is updated each frame
-    return (GetProbeTotalCount() + 1) / 2;
+    // only the most important fraction of the probes is updated each frame
+    DRE::U32 const totalProbeCount = GetProbeTotalCount();
+    float const fraction = g_GraphicsManager->GetGraphicsSettings().m_DDGITracedProbeFraction;
+    DRE::U32 const tracedProbeCount = static_cast<DRE::U32>(glm::ceil(static_cast<float>(totalProbeCount) * fraction));
+    return glm::clamp(tracedProbeCount, 1u, totalProbeCount);
 }
 
 DRE::U32 DDGI::GetProbeResolutionIrradiance() const
@@ -244,7 +247,9 @@ void DDGIProbeSortPass::Render(RenderGraph& graph, VKW::Context& context)
     } pushConstant;
     pushConstant.regionSizePerGroup = regionSizePerGroup;
 
-    DRE::U32 const sortPassCount = 32 / 4;
+    DRE::U32 const SORT_KEY_BITCOUNT = 16;
+
+    DRE::U32 const sortPassCount = SORT_KEY_BITCOUNT / 4;
 
     for (DRE::U32 sortPass = 0; sortPass < sortPassCount; sortPass++)
     {
@@ -575,6 +580,7 @@ void DebugPassDDGIProbeDisplay::RegisterResources(RenderGraph& graph)
 {
     graph.RegisterStorageBuffer(this, RESOURCE_ID(BufferID::DebugPassDDGIProbeIndirectArgs), sizeof(DrawIndexedIndirectCommand), VKW::RESOURCE_ACCESS_INDIRECT_ARGS);
     graph.RegisterStorageBuffer(this, RESOURCE_ID(BufferID::DDGI_ProbeData), g_GraphicsManager->GetDDGI().GetProbeDataBufferSize(), VKW::RESOURCE_ACCESS_SHADER_READ);
+    graph.RegisterStorageBuffer(this, RESOURCE_ID(BufferID::DDGI_ProbeSortedIndices), g_GraphicsManager->GetDDGI().GetProbeLUTBufferSize(), VKW::RESOURCE_ACCESS_SHADER_READ, GraphResourceFlags::PING_PONG);
 
     glm::uvec2 ddgiAtlasDims = g_GraphicsManager->GetDDGI().GetProbeAtlasIrradianceDimentions();
     graph.RegisterTexture(this, RESOURCE_ID(TextureID::DDGI_ProbeIrradiance), VKW::FORMAT_R16G16B16A16_FLOAT, ddgiAtlasDims.x, ddgiAtlasDims.y, VKW::RESOURCE_ACCESS_SHADER_SAMPLE, GraphResourceFlags::TEMPORAL | GraphResourceFlags::INIT_CLEAR_ZERO);
@@ -640,18 +646,21 @@ void DebugPassDDGIProbeDisplay::Render(RenderGraph& graph, VKW::Context& context
         Texture* output = graph.GetTexture(RESOURCE_ID(TextureID::DisplayEncodedImage));
         Texture* depthBuffer = graph.GetTexture(RESOURCE_ID(TextureID::MainDepth));
         Texture* ddgiProbeIrradiance = graph.GetTemporalTextureCurrent(RESOURCE_ID(TextureID::DDGI_ProbeIrradiance));
+        StorageBuffer* sortedIndices = graph.GetBuffer(RESOURCE_ID(BufferID::DDGI_ProbeSortedIndices));
 
         g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, output->GetResource(), VKW::RESOURCE_ACCESS_COLOR_ATTACHMENT, VKW::STAGE_COLOR_OUTPUT);
         g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, depthBuffer->GetResource(), VKW::RESOURCE_ACCESS_DEPTH_STENCIL_ATTACHMENT, VKW::STAGE_ALL_GRAPHICS);
         g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, ddgiProbeData->GetResource(), VKW::RESOURCE_ACCESS_GENERIC_READ, VKW::STAGE_ALL_GRAPHICS);
         g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, ddgiProbeIndirectArgs->GetResource(), VKW::RESOURCE_ACCESS_INDIRECT_ARGS, VKW::STAGE_ALL_GRAPHICS);
         g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, ddgiProbeIrradiance->GetResource(), VKW::RESOURCE_ACCESS_SHADER_SAMPLE, VKW::STAGE_FRAGMENT);
+        g_GraphicsManager->GetDependencyManager().ResourceBarrier(context, sortedIndices->GetResource(), VKW::RESOURCE_ACCESS_SHADER_READ, VKW::STAGE_ALL_GRAPHICS);
 
         PipelineEntry* drawSpheresEntry = g_GraphicsManager->GetPipelineDB().GetEntry("debug_view_ddgi_probes_draw");
         ResourceBinder drawBinder = g_GraphicsManager->CreateResourceBinder(drawSpheresEntry, 0);
         drawBinder.AddStorageBuffer(0, ddgiProbeIndirectArgs);
         drawBinder.AddStorageBuffer(1, ddgiProbeData);
         drawBinder.AddUniform(2, &ddgiUniform);
+        drawBinder.AddStorageBuffer(3, sortedIndices);
         drawBinder.FlushDescriptorWrites();
 
         context.CmdBindGraphicsDescriptorSets(drawSpheresEntry->GetLayout(), drawBinder.GetTargetSetID(), 1, &drawBinder.GetDescriptorSet());
